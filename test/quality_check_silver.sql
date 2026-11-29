@@ -1,4 +1,23 @@
- -- SILVER CLEANING CHECK (customers) ----------------
+
+/*
+=================================================================
+Quality Checks
+=================================================================
+Script Purpose: 
+    This script performs various quality checks for data consistency, accuracy, 
+	and standardization across the 'silver schema'. It includes checks for 
+		- Null and duplicated primary keys
+ 		- Data standardization and consistency
+		- Data consistency between related fields
+		- Checks for unwanted spaces
+
+Usage note: 
+	 	- Run these checks after loading data loading the silver layer
+		- Investigate and resolve any discrepancies found during the checks
+=====================================================================
+*/
+
+-- SILVER CLEANING CHECK (customers) ----------------
 
 -- check for Nulls or duplicates in primary key
 -- Expected Result: No Result
