@@ -7,7 +7,7 @@ Script Purpose:
     The gold layer represents the final dimensional and fact tables (star schema)
 
   Each view performs transformation and combine data from Silver layer to produce 
-  clean a clean, enriched and business ready dataset
+  clean a clean, enriched and business ready dataset.
 
 Usage: 
   Thia views can be queried for analytics and reporting
