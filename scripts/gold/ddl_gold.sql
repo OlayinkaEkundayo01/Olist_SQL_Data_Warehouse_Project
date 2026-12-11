@@ -17,21 +17,46 @@ Usage:
 =================================================================
 -- Create dimension: gold.dim_customers
 =================================================================
-CREATE VIEW gold.dim_customers AS
+CREATE OR ALTER VIEW gold.dim_customers AS
+WITH latest AS (
+    SELECT
+        ci.customer_unique_id,
+        ci.customer_id,
+        ci.customer_zip_code_prefix,
+        ci.customer_city,
+        ci.customer_state,
+        ci.customer_region_key,
+        ROW_NUMBER() OVER (
+            PARTITION BY ci.customer_unique_id
+            ORDER BY o.order_purchase_timestamp DESC
+        ) AS rn
+    FROM silver.crm_customers ci
+    LEFT JOIN silver.erp_orders o
+        ON ci.customer_id = o.customer_id
+)
 SELECT
-	ROW_NUMBER() OVER (ORDER BY customer_unique_id) AS customer_key,
-	ci.customer_unique_id,
-	ci.customer_zip_code_prefix,
-	ci.customer_city,
-	ci.customer_state,
-	ci.customer_region_key,
-	cg.geolocation_lat,
-	cg.geolocation_lng
-FROM silver.crm_customers ci
-LEFT JOIN silver.crm_geolocation cg
-ON ci.customer_zip_code_prefix = cg.geolocation_zip_code_prefix;
+    ROW_NUMBER() OVER (ORDER BY customer_unique_id) AS customer_key,
+    customer_id,
+    customer_unique_id,
+    customer_zip_code_prefix,
+    customer_city,
+    customer_state,
+    customer_region_key
+FROM latest
+WHERE rn = 1;
 
-
+=================================================================
+-- Create dimension: gold.dim_geolocation
+=================================================================
+CREATE OR ALTER VIEW gold.dim_geolocation AS
+SELECT
+    ROW_NUMBER() OVER (ORDER BY geolocation_zip_code_prefix) AS geolocation_key,
+    geolocation_zip_code_prefix,
+    AVG(geolocation_lat) AS geolocation_latitude,
+    AVG(geolocation_lng) AS geolocation_longitude
+FROM silver.crm_geolocation
+GROUP BY geolocation_zip_code_prefix
+	
 =================================================================
 -- Create dimension: gold.dim_products
 =================================================================
@@ -42,11 +67,11 @@ SELECT
 	p.product_id,
 	p.product_category_name,
 	p.product_name_lenght,
-	p.product_photos_qty,
-	p.product_weight_g,
-	p.product_length_cm,
-	p.product_height_cm,
-	p.product_width_cm,
+	p.product_photos_qty AS product_photos_quantity,
+	p.product_weight_g AS product_weight_grams,
+	p.product_length_cm AS product_length_centimeter,
+	p.product_height_cm AS product_height_centimeter,
+	p.product_width_cm AS product_width_centimeter,
 	t.product_category_name_english
 FROM silver.erp_products p
 LEFT JOIN silver.erp_product_category_name_translation t
@@ -60,17 +85,11 @@ ON p.product_category_name = t.product_category_name;
 CREATE VIEW gold.dim_sellers AS
 SELECT
 ROW_NUMBER() OVER (ORDER BY seller_id) AS seller_key,
-s.seller_id,
-s.seller_zip_code_prefix,
-s.seller_city,
-s.seller_state,
-g.geolocation_lat,
-g.geolocation_lng,
-g.geolocation_city,
-g.geolocation_state
-from silver.erp_sellers s
-LEFT JOIN silver.crm_geolocation g
-ON s.seller_zip_code_prefix = g.geolocation_zip_code_prefix
+seller_id,
+seller_zip_code_prefix,
+seller_city,
+seller_state
+from silver.erp_sellers
 
 
 
@@ -102,50 +121,77 @@ SELECT
 FROM dates;
 
 =================================================================
--- Create fact: gold.fact_orders
+-- Create fact: gold.fact_sales
 =================================================================
 
-CREATE VIEW gold.fact_orders AS
+CREATE VIEW gold.fact_sales AS
 SELECT
-	o.order_id,
-	o.product_id,
-	o.seller_id,
-	o.order_item_id,
-	o.shipping_limit_date,
-	o.price,
-	o.freight_value,
-	r.customer_id,
-	r.order_status,
-	r.order_purchase_timestamp,
-	r.order_approved_at,
-	r.order_delivered_carrier_date,
-	r.order_delivered_customer_date
+    ROW_NUMBER() OVER (ORDER BY o.order_id, o.order_item_id) AS order_item_key,
+    o.order_id,
+    o.order_item_id,
+    p.product_key,
+    s.seller_key,
+    dc.customer_key,
+    CAST(o.shipping_limit_date AS DATE)            AS seller_ship_by_date,
+    CAST(r.order_purchase_timestamp AS DATE)       AS order_purchase_date,
+    CAST(r.order_approved_at AS DATE)              AS order_approved_date,
+    CAST(r.order_delivered_carrier_date AS DATE)   AS carrier_pickup_date,
+    CAST(r.order_delivered_customer_date AS DATE)  AS customer_delivery_date,
+    r.order_status                                 AS status,
+    o.price,
+    o.freight_value
 FROM silver.erp_order_items o
 LEFT JOIN silver.erp_orders r
-ON o.order_id = r.order_id
+    ON o.order_id = r.order_id
+LEFT JOIN silver.crm_customers c
+    ON r.customer_id = c.customer_id
+LEFT JOIN gold.dim_customers dc
+    ON c.customer_unique_id = dc.customer_unique_id
+LEFT JOIN gold.dim_products p
+    ON o.product_id = p.product_id
+LEFT JOIN gold.dim_sellers s
+    ON o.seller_id = s.seller_id;
 
 =================================================================
 -- Create fact: gold.fact_payments
 =================================================================
 
-CREATE VIEW gold.fact_payments AS
+CREATE OR ALTER VIEW gold.fact_payments AS
 SELECT
-order_id,
-payment_sequential,
-payment_type,
-payment_installments,
-payment_value
-FROM silver.erp_order_payments;
+    ROW_NUMBER() OVER (ORDER BY p.order_id, p.payment_sequential) AS payment_key,
+    dc.customer_key,
+    p.order_id,
+    p.payment_sequential,
+    p.payment_type,
+    p.payment_installments,
+    p.payment_value,    
+    CAST(r.order_purchase_timestamp AS DATE) AS order_purchase_date
+FROM silver.erp_order_payments p
+LEFT JOIN silver.erp_orders r
+    ON p.order_id = r.order_id
+LEFT JOIN silver.crm_customers c
+    ON r.customer_id = c.customer_id
+LEFT JOIN gold.dim_customers dc
+    ON c.customer_unique_id = dc.customer_unique_id;
 
 
 =================================================================
 -- Create fact: gold.fact_reviews
 =================================================================
-CREATE VIEW gold.fact_reviews AS
+CREATE OR ALTER VIEW gold.fact_reviews AS
 SELECT
-	review_id,
-	order_id,
-	review_score,
-	review_creation_date,
-	review_answer_timestamp
-FROM silver.crm_order_reviews
+    ROW_NUMBER() OVER (ORDER BY rv.review_id, rv.order_id) AS review_key,
+    dc.customer_key,
+    rv.review_id,
+    rv.order_id,
+    rv.review_score,
+    CAST(rv.review_creation_date AS DATE) AS review_creation_date,
+    CASE WHEN NULLIF(LTRIM(RTRIM(rv.review_comment_message)), '') IS NULL
+         THEN 0 ELSE 1 END AS has_comment
+FROM silver.crm_order_reviews rv
+LEFT JOIN silver.erp_orders r
+    ON rv.order_id = r.order_id
+LEFT JOIN silver.crm_customers c
+    ON r.customer_id = c.customer_id
+LEFT JOIN gold.dim_customers dc
+    ON c.customer_unique_id = dc.customer_unique_id;
